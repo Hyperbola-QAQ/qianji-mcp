@@ -50,6 +50,7 @@ function setupApp(options: {
   bound?: boolean;
   fetch?: QianjiFetch;
   bindingNow?: () => number;
+  serviceNow?: () => number;
 } = {}) {
   const role = options.role ?? "user";
   const store = new Store(":memory:");
@@ -64,6 +65,7 @@ function setupApp(options: {
   const service = new MoneyTrackService(
     store,
     new QianjiClient({ fetch: options.fetch ?? (async () => { throw new Error("unexpected upstream call"); }) }),
+    options.serviceNow,
   );
   const config: AppConfig = {
     host: "127.0.0.1",
@@ -1500,10 +1502,11 @@ test("get_bills 批量返回只包含存在的账单并保持输入顺序", asyn
 
 test("set_user_timezone 后输出时间按账号时区渲染并通过输出校验", async (t) => {
   const billId = "1770000000000123456";
-  const { store, app, token } = setupApp();
+  // 统计偏移取服务当前时刻。固定在纽约夏令时，另用二月的账单核对冬令时。
+  const now = Date.parse("2026-07-01T12:00:00Z") / 1000;
+  const { store, app, token } = setupApp({ serviceNow: () => now * 1000 });
   const accountId = store.verifyPat(token)!.accountId!;
   const account = store.requireAccount(accountId);
-  const now = Math.floor(Date.now() / 1000);
   store.setUserCache(accountId, { id: account.uid, viptype: -1, vipstart: 0, vipend: 0, __baseCurrency: "CNY" }, now * 1000);
   store.setCatalogCache(accountId, "books", "", [{ bookid: "1", name: "账本", visible: 1 }], now * 1000);
   store.setCatalogCache(accountId, "categories", "1", [{ id: "2", name: "支出", type: 0 }], now * 1000);
