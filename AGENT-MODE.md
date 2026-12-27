@@ -1,7 +1,9 @@
 # 单账号多设备模式
 
 该模式要求 PostgreSQL 和一个已绑定的普通 PAT。启用前先完成管理网络内的初次绑定。
-仅运行一个副本。仅将 3001 端口的 /mcp、/approve、/skill/SKILL.md 和 /skill/README.md 接入 HTTPS 反代，保留 Host、Origin、Content-Type 和 Content-Length，禁用请求体、认证头及响应体日志。3000 为私网管理端口，始终隔离。
+仅运行一个副本。将 3001 端口的 /mcp、/approve 和 /skill/ 路径前缀接入 HTTPS 反代，保留 Host、Origin、Content-Type 和 Content-Length，禁用请求体、认证头及响应体日志。3000 为私网管理端口，始终隔离。
+
+公开文档由 [静态文件清单](src/skill-distribution.ts) 限定。/skill/qianji.zip 包含完整技能，/skill/README.md 链接三端配置模板。模板地址来自 QIANJI_MCP_AGENT_ORIGIN，技能内不固定地址，所有客户端均须自行配置独立授权。参见[接入说明](clients/README.md)。
 
 - QIANJI_MCP_AGENT_ORIGIN 填 HTTPS 源站，例如 https://ledger.example.org，不带尾斜杠。未设置时保持上游兼容模式，没有审批保护，绝不能把旧监听端口转向公网。
 - QIANJI_MCP_OWNER_PAT_ID 仅用于首次初始化。服务把账号固定到该 PAT 已绑定的钱迹账号，并授权该 PAT 本地读写。其余普通 PAT 默认拒绝。管理员 PAT 仅限私网管理工具。

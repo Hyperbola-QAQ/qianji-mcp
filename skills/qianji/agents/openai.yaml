@@ -1,0 +1,11 @@
+interface:
+  display_name: "钱迹"
+  short_description: "查询钱迹账单与预算，比较同期消费，提交须本人审批的记账申请"
+  default_prompt: "用 $qianji 查看本月收支，和上月同期比较，并指出变化最大的三类支出。"
+
+dependencies:
+  tools:
+    - type: "mcp"
+      value: "qianji"
+      description: "使用当前设备已授权的钱迹连接，写入交由本人审批"
+      transport: "streamable_http"

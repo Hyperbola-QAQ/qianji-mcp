@@ -1,0 +1,25 @@
+# 仅供新设备合并到 ~/.codex/config.toml。已有 qianji 私有连接时不要覆盖。
+[mcp_servers.qianji]
+url = "https://qianji.example.com/mcp"
+bearer_token_env_var = "QIANJI_CODEX_PAT"
+startup_timeout_sec = 20
+tool_timeout_sec = 120
+tool_input_schema_max_bytes = 32768
+supports_parallel_tool_calls = false
+default_tools_approval_mode = "writes"
+
+# 在本机提交申请前也提示，最终执行仍需本人在服务端批准。
+[mcp_servers.qianji.tools]
+create_bills = { approval_mode = "prompt" }
+update_bills = { approval_mode = "prompt" }
+delete_bills = { approval_mode = "prompt" }
+create_transfer = { approval_mode = "prompt" }
+update_transfer = { approval_mode = "prompt" }
+create_refund = { approval_mode = "prompt" }
+update_refund = { approval_mode = "prompt" }
+delete_refund = { approval_mode = "prompt" }
+reimburse_bills = { approval_mode = "prompt" }
+delete_reimbursement = { approval_mode = "prompt" }
+cancel_reimbursements = { approval_mode = "prompt" }
+refresh_cache = { approval_mode = "prompt" }
+set_user_timezone = { approval_mode = "prompt" }

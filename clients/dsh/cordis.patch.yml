@@ -1,0 +1,11 @@
+# 追加到已有 mcp-manager 的 profile，保留其他 MCP 连接。
+- insert:
+    - id: mcp-server-qianji
+      name: '@deepseek-ai/dsh-mcp-manager/server'
+      config:
+        serverName: qianji
+        transport: streamable-http
+        url: https://qianji.example.com/mcp
+        headers:
+          Authorization: 'Bearer ${credential:QIANJI_DSH_PAT}'
+        toolCallTimeoutMs: 120000

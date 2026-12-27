@@ -1,6 +1,17 @@
 ## qianji-mcp
 
 本分支支持 [独立 Agent PAT 和通行密钥审批](AGENT-MODE.md)，公网部署请先阅读该文档。
+
+### 通用钱迹 Skill
+
+使用同一份 [技能目录](skills/qianji/) 和 [三端配置示例](clients/README.md) 接入 Codex、WorkBuddy 或 DeepSeek Harness。无需安装插件。技能复用客户端已有的 MCP 连接，不携带凭据。
+
+启用多设备模式后，访问服务的 `/skill/README.md` 获取当前站点的接入说明，或下载 `/skill/qianji.zip`。将解压出的 `qianji` 目录放到选定客户端的技能目录。先用只读请求验证。旧的 `/skill/SKILL.md` 单文件入口仍可用。
+
+维护时只编辑 `skills/qianji/` 与 `clients/` 下的源文件。新增公开资源需同步更新 [分发清单](src/skill-distribution.ts) 及测试。使用 `bun test` 检查服务和分发包，使用 `python3 -B test/compare_test.py` 检查离线比较脚本。
+
+### MCP 服务
+
 qianji-mcp 是一个可自行部署的钱迹 MCP Server，它通过钱迹私有 HTTP API 同步账本数据，让支持 Streamable HTTP 的 MCP Client 查询和管理账单。
 
 > [!NOTE]

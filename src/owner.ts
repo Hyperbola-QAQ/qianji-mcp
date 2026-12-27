@@ -8,8 +8,7 @@ import {
 } from "@simplewebauthn/server";
 import { Approvals, type Check } from "./approval.ts";
 import page from "./approve.html.txt" with { type: "text" };
-import skill from "./skill/SKILL.md" with { type: "text" };
-import readme from "./skill/README.md" with { type: "text" };
+import { skillDistribution } from "./skill-distribution.ts";
 
 export interface OwnerKey {
   id: string;
@@ -87,6 +86,7 @@ const headers = {
 };
 export class Portal {
   readonly queue: Approvals;
+  private readonly serveSkill: ReturnType<typeof skillDistribution>;
   private keys: Keys;
   private hash: string;
   readonly close: () => Promise<void>;
@@ -95,6 +95,7 @@ export class Portal {
   private count = 0;
   constructor(queue: Approvals, keys: Keys, hash: string, close = async () => {}) {
     this.queue = queue;
+    this.serveSkill = skillDistribution(queue.origin);
     this.keys = keys;
     this.hash = hash;
     this.close = close;
@@ -107,10 +108,8 @@ export class Portal {
     if (req.headers.get("host") !== rpID || (req.headers.has("origin") && req.headers.get("origin") !== origin))
       return error(403);
     if (url.search || url.hash) return error(400);
-    if (req.method === "GET" && ["/skill/SKILL.md", "/skill/README.md"].includes(url.pathname)) {
-      return new Response((url.pathname.endsWith("SKILL.md") ? skill : readme).replaceAll("{{ORIGIN}}", origin), {
-        headers: { ...headers, "content-type": "text/markdown; charset=utf-8" },
-      });
+    if (req.method === "GET" && url.pathname.startsWith("/skill/")) {
+      return this.serveSkill(url.pathname, headers);
     }
     if (url.pathname === "/approve" && req.method === "GET") {
       const nonce = randomUUID();

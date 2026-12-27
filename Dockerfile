@@ -6,6 +6,8 @@ COPY package.json bun.lock ./
 RUN bun install --frozen-lockfile
 
 COPY src ./src
+COPY skills/qianji ./skills/qianji
+COPY clients ./clients
 COPY test ./test
 COPY tsconfig.json ./tsconfig.json
 
@@ -25,6 +27,8 @@ COPY package.json bun.lock ./
 RUN bun install --frozen-lockfile --production
 
 COPY --from=verify --chown=bun:bun /app/src ./src
+COPY --from=verify --chown=bun:bun /app/skills/qianji ./skills/qianji
+COPY --from=verify --chown=bun:bun /app/clients ./clients
 COPY --chown=bun:bun LICENSE ./LICENSE
 
 RUN mkdir -p /data && chown bun:bun /data

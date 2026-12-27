@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "qianji": {
+      "type": "http",
+      "url": "https://qianji.example.com/mcp",
+      "headers": {
+        "Authorization": "Bearer ${QIANJI_WORKBUDDY_PAT}"
+      }
+    }
+  }
+}

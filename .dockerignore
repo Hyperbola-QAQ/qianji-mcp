@@ -13,3 +13,6 @@ coverage
 .env.*
 .DS_Store
 README.md
+!clients/README.md
+**/__pycache__
+**/*.pyc
