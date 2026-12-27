@@ -1,5 +1,6 @@
 ## qianji-mcp
 
+本分支支持 [独立 Agent PAT 和通行密钥审批](AGENT-MODE.md)，公网部署请先阅读该文档。
 qianji-mcp 是一个可自行部署的钱迹 MCP Server，它通过钱迹私有 HTTP API 同步账本数据，让支持 Streamable HTTP 的 MCP Client 查询和管理账单。
 
 > [!NOTE]

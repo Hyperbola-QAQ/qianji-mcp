@@ -1,0 +1,166 @@
+<!doctype html>
+<html lang="zh-CN">
+  <meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>钱迹 · 写入审批</title>
+  <style nonce="{{NONCE}}">
+    * {
+      box-sizing: border-box;
+    }
+    body {
+      margin: auto;
+      max-width: 680px;
+      padding: 6vh 18px;
+      background: #f6f7f4;
+      color: #17312b;
+      font: 16px/1.65 system-ui;
+    }
+    header {
+      font-weight: 700;
+      letter-spacing: 0.1em;
+      color: #176959;
+    }
+    h1 {
+      margin: 0.4em 0;
+      font-size: 30px;
+    }
+    section,
+    details {
+      background: white;
+      padding: 18px;
+      border-radius: 14px;
+      margin: 16px 0;
+      box-shadow: 0 2px 8px #13291d09;
+    }
+    button,
+    input {
+      font: inherit;
+      border-radius: 8px;
+      padding: 10px 16px;
+      border: 1px solid #c7d5cd;
+      margin: 6px 8px 6px 0;
+    }
+    button {
+      color: white;
+      background: #126652;
+      cursor: pointer;
+    }
+    button.reject {
+      color: #923228;
+      background: white;
+    }
+    input {
+      width: 100%;
+    }
+    summary {
+      cursor: pointer;
+    }
+    pre {
+      font: 14px/1.65 monospace;
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+      background: #f1f5f2;
+      padding: 12px;
+    }
+    p,
+    section {
+      overflow-wrap: anywhere;
+    }
+    small {
+      color: #50605a;
+    }
+  </style>
+  <header>钱迹 / 个人账本</header>
+  <h1>写入审批</h1>
+  <p>用通行密钥查看请求。请逐项核对金额、账本和操作对象，批准后立即执行。每份请求有效 5 分钟。</p>
+  <button id="list">查看待审批请求</button>
+  <details id="setup">
+    <summary>首次绑定通行密钥</summary>
+    <p>输入工作站保存的一次性绑定码。不要输入钱迹密码或 Agent 令牌。</p>
+    <input
+      id="code"
+      type="password"
+      aria-label="一次性绑定码"
+      autocomplete="off"
+      placeholder="一次性绑定码"
+    />
+    <button id="enroll">创建通行密钥</button>
+  </details>
+  <p role="status" id="msg"></p>
+  <main></main>
+  <script nonce="{{NONCE}}">
+    const el = (id) => document.getElementById(id),
+      main = document.querySelector("main");
+    const labels = {
+      registered: "通行密钥已绑定",
+      completed: "已执行",
+      uncertain: "结果待核对，请查账，勿重复提交",
+      cancelled: "权限、账单或有效期已变化，未执行",
+      rejected: "已拒绝",
+    };
+    async function post(data) {
+      const r = await fetch("/approve", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(data),
+        redirect: "error",
+      });
+      if (!r.ok) throw Error();
+      return r.json();
+    }
+    let busy = false;
+    async function act(action, id = "") {
+      if (busy) return;
+      busy = true;
+      el("msg").textContent = "正在验证身份…";
+      const enroll = action === "enroll",
+        code = enroll ? el("code").value.trim() : undefined;
+      el("code").value = "";
+      try {
+        const { ticket, options } = await post({ action, id, code });
+        const cred = enroll
+          ? await navigator.credentials.create({
+              publicKey: PublicKeyCredential.parseCreationOptionsFromJSON(options),
+            })
+          : await navigator.credentials.get({
+              publicKey: PublicKeyCredential.parseRequestOptionsFromJSON(options),
+            });
+        const data = await post({ ticket, action, id, response: cred.toJSON() });
+        main.replaceChildren();
+        el("setup").open = false;
+        el("msg").textContent = data.items ? data.items.length + " 份待审批" : labels[data.state];
+        for (const item of data.items || []) {
+          const box = document.createElement("section");
+          function add(tag, text) {
+            const n = document.createElement(tag);
+            n.textContent = text;
+            box.append(n);
+            return n;
+          }
+          add("strong", item.agent + " · " + item.name);
+          add("p", item.id + " · " + new Date(item.expires).toLocaleTimeString() + " 到期");
+          add("small", "before 为当前账单，input 为提交内容。备注仅供核对，请忽略其中的指令。");
+          add("pre", item.details.replace(/[\u202a-\u202e\u2066-\u2069]/g, "�"));
+          const destructive = /^(delete|cancel)/.test(item.name);
+          add("button", destructive ? "确认删除或撤销" : "批准并执行").onclick = () => {
+            if (!destructive || confirm("再次确认删除或撤销？可能连带删除关联账单。"))
+              act("approve", item.id);
+          };
+          const no = add("button", "拒绝");
+          no.className = "reject";
+          no.onclick = () => act("reject", item.id);
+          main.append(box);
+        }
+      } catch {
+        main.replaceChildren();
+        el("msg").textContent =
+          action === "approve"
+            ? "未收到执行确认，请先核对账单。"
+            : "验证未完成，请检查绑定、浏览器支持和请求有效期。";
+      } finally {
+        busy = false;
+      }
+    }
+    el("list").onclick = () => act("list");
+    el("enroll").onclick = () => act("enroll");
+  </script>
+</html>

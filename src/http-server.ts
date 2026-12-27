@@ -1,3 +1,5 @@
+import { openPortal, type Portal } from "./owner.ts";
+import type { Grant } from "./approval.ts";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomBytes } from "node:crypto";
 import { createServer, type Server as HttpServer } from "node:http";
@@ -7,11 +9,7 @@ import { toNodeHandler } from "@modelcontextprotocol/node";
 import { createMcpHandler } from "@modelcontextprotocol/server";
 import * as z from "zod/v4";
 
-import {
-  authenticatePat,
-  BindingTicketManager,
-  type AuthenticatedPat,
-} from "./auth.ts";
+import { authenticatePat, BindingTicketManager, type AuthenticatedPat } from "./auth.ts";
 import { connectionPage } from "./bind-page.ts";
 import type { DataStore } from "./data-store.ts";
 import { AppError, safeError } from "./errors.ts";
@@ -29,11 +27,14 @@ export interface AppConfig {
   apiServer: URL;
   superadminPat: string;
   debugLogPath?: string;
+  agentOrigin?: string;
+  ownerHash?: string;
+  ownerPat?: number;
 }
 
 export interface HttpApplication {
   /** 处理一个标准 Web Request */
-  fetch(request: Request): Promise<Response>;
+  fetch(request: Request, external?: boolean): Promise<Response>;
   /** 关闭 MCP 处理器并释放其资源 */
   close(): Promise<void>;
 }
@@ -79,6 +80,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     publicMcpUrl,
     apiServer,
     superadminPat,
+    agentOrigin: env.QIANJI_MCP_AGENT_ORIGIN,
+    ownerHash: env.QIANJI_MCP_OWNER_HASH,
+    ownerPat: Number(env.QIANJI_MCP_OWNER_PAT_ID),
     debugLogPath: env.QIANJI_MCP_DEBUG_LOG_PATH,
   };
 }
@@ -89,22 +93,44 @@ export function createHttpApplication(
   store: DataStore,
   service: MoneyTrackService,
   bindingTickets = new BindingTicketManager(),
+  portal?: Portal,
 ): HttpApplication {
   // MCP 工厂在 fetch 期间执行，请求本地存储用于隔离并发请求的 PAT 身份
-  const authentication = new AsyncLocalStorage<AuthenticatedPat>();
-  const mcp = createMcpHandler(() => {
-    const principal = authentication.getStore();
-    if (!principal) throw new Error("MCP request authentication context is missing");
-    return createMoneyTrackMcp(service, store, principal, bindingTickets);
-  }, {
-    legacy: "stateless",
-    onerror: (error: unknown) => console.error("MCP handler error:", error),
-  });
+  const authentication = new AsyncLocalStorage<AuthenticatedPat & { grant?: Grant }>();
+  const mcp = createMcpHandler(
+    () => {
+      const principal = authentication.getStore();
+      if (!principal) throw new Error("MCP request authentication context is missing");
+      return createMoneyTrackMcp(
+        service,
+        store,
+        principal,
+        bindingTickets,
+        portal
+          ? {
+              queue: portal.queue,
+              grant: principal.grant ?? "read",
+              external: !!principal.external,
+            }
+          : undefined,
+      );
+    },
+    {
+      legacy: "stateless",
+      onerror: (error: unknown) => console.error("MCP handler error:", error),
+    },
+  );
 
   return {
     /** 处理绑定页面、账号绑定和 MCP 请求 */
-    async fetch(request: Request): Promise<Response> {
+    async fetch(request: Request, external = false): Promise<Response> {
       const url = new URL(request.url);
+      if (external) {
+        if (!portal) return new Response(null, { status: 404 });
+        const response = await portal.route(request);
+        if (response) return response;
+        if (url.pathname !== "/mcp") return new Response(null, { status: 404 });
+      }
       if (request.method === "GET" && url.pathname === "/connect") {
         return connectPageResponse(url.searchParams.get("ticket"), bindingTickets, store);
       }
@@ -115,7 +141,10 @@ export function createHttpApplication(
       if (url.pathname === "/mcp") {
         const principal = await authenticatePat(request, store, config.publicMcpUrl);
         if (!principal) return unauthorizedResponse();
-        const response = await authentication.run(principal, () => mcp.fetch(request));
+        if (external && principal.role === "admin") return unauthorizedResponse();
+        const grant = await portal?.queue.check(principal, external);
+        if (portal && principal.role !== "admin" && !grant) return unauthorizedResponse();
+        const response = await authentication.run({ ...principal, external, grant }, () => mcp.fetch(request));
         response.headers.set("cache-control", "no-store");
         return response;
       }
@@ -138,12 +167,47 @@ export async function startServer(config = loadConfig()): Promise<{
   const store = await createDataStore(config.databasePath, config.databaseUrl);
   try {
     await store.ensureAdminPat(config.superadminPat);
-    const service = new MoneyTrackService(store, new QianjiClient({
-      baseUrl: config.apiServer,
-      debugLogPath: config.debugLogPath,
-    }));
-    const app = createHttpApplication(config, store, service);
-    const nodeHandler = toNodeHandler(app, { onerror: (error: unknown) => console.error("HTTP adapter error:", error) });
+    const service = new MoneyTrackService(
+      store,
+      new QianjiClient({
+        baseUrl: config.apiServer,
+        debugLogPath: config.debugLogPath,
+      }),
+    );
+    const portal =
+      config.agentOrigin === undefined
+        ? undefined
+        : await openPortal(config.databaseUrl!, config.agentOrigin, config.ownerHash ?? "", config.ownerPat ?? 0);
+    const app = createHttpApplication(config, store, service, undefined, portal);
+    if (portal) {
+      // Separate socket, never trust proxy-supplied headers to identify private traffic.
+      const handler = toNodeHandler(
+        { fetch: (request: Request) => app.fetch(request, true) },
+        {
+          onerror: () => console.error("Public HTTP adapter error"),
+        },
+      );
+      const edge = createServer((req, res) => {
+        void handler(req, res);
+      });
+      await new Promise<void>((resolve, reject) => {
+        edge.once("error", reject);
+        edge.listen(3001, config.host, () => resolve());
+      });
+      const close = app.close;
+      app.close = async () => {
+        await new Promise<void>((resolve) => {
+          edge.close(() => resolve());
+          edge.closeIdleConnections();
+        });
+        await close();
+        await portal.close();
+      };
+    }
+    const nodeHandler = toNodeHandler(
+      { fetch: (request: Request) => app.fetch(request, false) },
+      { onerror: (error: unknown) => console.error("HTTP adapter error:", error) },
+    );
     const server = createServer((request, response) => {
       void nodeHandler(request, response);
     });
@@ -160,25 +224,28 @@ export async function startServer(config = loadConfig()): Promise<{
 }
 
 /** 返回幂等关闭函数，先停止接收 HTTP 请求，再关闭 MCP 和存储 */
-export function createShutdown(resources: Promise<{
-  server: { close(callback: (error?: Error) => void): unknown; closeIdleConnections?(): void };
-  store: Pick<DataStore, "close">;
-  app: Pick<HttpApplication, "close">;
-}>): () => Promise<void> {
+export function createShutdown(
+  resources: Promise<{
+    server: { close(callback: (error?: Error) => void): unknown; closeIdleConnections?(): void };
+    store: Pick<DataStore, "close">;
+    app: Pick<HttpApplication, "close">;
+  }>,
+): () => Promise<void> {
   let pending: Promise<void> | undefined;
-  return () => pending ??= resources.then(async ({ server, app, store }) => {
-    await new Promise<void>((resolve, reject) => {
-      // Bun 1.4.3 起 close 回调要等全部连接断开，空闲 keep-alive 连接会拖到超时；
-      // 轮询掐断已空闲的连接，让停机在在途响应答完后立即完成
-      const sweeper = setInterval(() => server.closeIdleConnections?.(), 50);
-      server.close((error) => {
-        clearInterval(sweeper);
-        error ? reject(error) : resolve();
+  return () =>
+    (pending ??= resources.then(async ({ server, app, store }) => {
+      await new Promise<void>((resolve, reject) => {
+        // Bun 1.4.3 起 close 回调要等全部连接断开，空闲 keep-alive 连接会拖到超时；
+        // 轮询掐断已空闲的连接，让停机在在途响应答完后立即完成
+        const sweeper = setInterval(() => server.closeIdleConnections?.(), 50);
+        server.close((error) => {
+          clearInterval(sweeper);
+          error ? reject(error) : resolve();
+        });
       });
-    });
-    await app.close();
-    await store.close();
-  });
+      await app.close();
+      await store.close();
+    }));
 }
 
 /** 校验同站来源和一次性凭证后执行钱迹账号绑定 */
@@ -188,10 +255,13 @@ async function handleConnect(
   service: MoneyTrackService,
   publicOrigin: string,
 ): Promise<Response> {
-  if (!sameSiteRequest(request, publicOrigin)) return jsonResponse(403, { error: { code: "INVALID_ORIGIN", message: "拒绝跨站绑定请求" } });
+  if (!sameSiteRequest(request, publicOrigin))
+    return jsonResponse(403, { error: { code: "INVALID_ORIGIN", message: "拒绝跨站绑定请求" } });
   try {
     const input = connectInput.parse(await readJson(request));
-    await bindingTickets.redeem(request, (patId) => service.bindAccount(patId, input.login, input.password, input.timezone));
+    await bindingTickets.redeem(request, (patId) =>
+      service.bindAccount(patId, input.login, input.password, input.timezone),
+    );
     return jsonResponse(200, { bound: true });
   } catch (error) {
     return errorResponse(error);
@@ -239,22 +309,23 @@ async function connectPageResponse(
   const nonce = randomBytes(18).toString("base64url");
   const inspection = ticket ? bindingTickets.inspect(ticket) : undefined;
   const connection = inspection ? await store.getPatConnection(inspection.patId) : undefined;
-  const pageState = inspection && connection
-    ? connection.accountId !== null && connection.loginIdentifier
-      ? {
-          status: "valid" as const,
-          mode: "relogin" as const,
-          expiresAtMs: inspection.expiresAtMs,
-          remainingMs: inspection.remainingMs,
-          maskedLogin: maskLoginIdentifier(connection.loginIdentifier),
-        }
-      : {
-          status: "valid" as const,
-          mode: "initial" as const,
-          expiresAtMs: inspection.expiresAtMs,
-          remainingMs: inspection.remainingMs,
-        }
-    : { status: "invalid" as const };
+  const pageState =
+    inspection && connection
+      ? connection.accountId !== null && connection.loginIdentifier
+        ? {
+            status: "valid" as const,
+            mode: "relogin" as const,
+            expiresAtMs: inspection.expiresAtMs,
+            remainingMs: inspection.remainingMs,
+            maskedLogin: maskLoginIdentifier(connection.loginIdentifier),
+          }
+        : {
+            status: "valid" as const,
+            mode: "initial" as const,
+            expiresAtMs: inspection.expiresAtMs,
+            remainingMs: inspection.remainingMs,
+          }
+      : { status: "invalid" as const };
   return new Response(connectionPage(nonce, pageState), {
     headers: {
       "content-type": "text/html; charset=utf-8",

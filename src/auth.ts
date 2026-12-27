@@ -24,6 +24,7 @@ export interface AuthenticatedPat {
   accountId: number | null;
   role: PatRole;
   resource: URL;
+  external?: boolean;
 }
 
 /** 签发并核销仅驻留当前服务进程的一次性账号绑定凭证 */

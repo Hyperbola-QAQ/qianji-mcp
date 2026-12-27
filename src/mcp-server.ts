@@ -1,3 +1,4 @@
+import { Approvals, reads, mutations, type Grant } from "./approval.ts";
 import { randomUUID } from "node:crypto";
 
 import {
@@ -633,13 +634,76 @@ export function createMoneyTrackMcp(
   store: DataStore,
   principal: AuthenticatedPat,
   bindingTickets: BindingTicketManager,
+  gate?: {queue: Approvals; grant: Grant; external: boolean},
 ): McpServer {
   const server = new McpServer(
     { name: "qianji-remote-mcp", version: "0.1.0" },
-    { instructions: serverInstructions.trim() },
+    {
+      instructions: gate
+        ? "以 tools/list 为准。写入仅提交五分钟申请，必须由本人打开审批页使用通行密钥确认。用 get_approval 查询，仅 completed 是成功。不得代理审批或自动重试。未授权时联系管理员。\n" +
+          serverInstructions.trim()
+        : serverInstructions.trim(),
+    },
   );
 
-  server.registerTool(
+  if (gate && principal.role === "admin") {
+    registerAdminTools(server, store, principal, bindingTickets);
+    return server;
+  }
+  if (gate?.grant === "write") {
+    server.registerTool(
+      "get_approval",
+      {
+        description: "查询本 PAT 提交的审批状态。仅 completed 表示成功，其他状态不得重复提交。",
+        inputSchema: z.strictObject({ id: z.string().uuid() }),
+        annotations: readAnnotations,
+      },
+      async ({ id }) =>
+        toolResult(async () => gate.queue.status(principal, id), undefined, principal, bindingTickets, store),
+    );
+  }
+
+  // The allowlist applies to registration itself, including direct tools/call requests.
+  function register<T extends object>(
+    name: string,
+    config: {
+      description: string;
+      inputSchema: z.ZodType<T>;
+      outputSchema: z.ZodType;
+      annotations:
+        | typeof readAnnotations
+        | {
+            readOnlyHint: boolean;
+            destructiveHint: boolean;
+            idempotentHint: boolean;
+            openWorldHint: boolean;
+          };
+    },
+    handler: (input: T, ctx: ServerContext) => Promise<CallToolResult | InputRequiredResult>,
+  ) {
+    if (!gate || reads.has(name) || (!gate.external && name === "connect_qianji" && gate.grant === "write")) {
+      server.registerTool(name, config, handler);
+    } else if (gate.grant === "write" && mutations.has(name)) {
+      server.registerTool(
+        name,
+        {
+          ...config,
+          outputSchema: z.object({ id: z.string(), state: z.string(), expires: z.string(), approvalUrl: z.string() }),
+          description: "仅提交审批，未执行。请用户在 approvalUrl 确认后用 get_approval 查询。" + config.description,
+        },
+        async (input, ctx) =>
+          toolResult(
+            () => gate.queue.request(principal, gate.external, store, service, name, input, () => handler(input, ctx)),
+            undefined,
+            principal,
+            bindingTickets,
+            store,
+          ),
+      );
+    }
+  }
+
+  register(
     "connect_qianji",
     {
       description: `获取钱迹账号登录或重新登录的一次性链接，链接签发后 ${BINDING_TICKET_TTL_MINUTES} 分钟内有效`,
@@ -661,7 +725,7 @@ export function createMoneyTrackMcp(
     }, ctx, principal, bindingTickets, store),
   );
 
-  server.registerTool(
+  register(
     "disconnect_qianji",
     {
       description: "解绑当前 PAT 的钱迹账号，并在账号不再被其他 PAT 使用时删除其本地数据，不影响钱迹云端数据",
@@ -687,7 +751,7 @@ export function createMoneyTrackMcp(
     }, ctx, principal, bindingTickets, store),
   );
 
-  server.registerTool(
+  register(
     "set_user_timezone",
     {
       description: "设置当前钱迹账号的记账时区，影响统计分桶、预算期间、还款日零点和时间展示，调用本工具前必须先与用户确认",
@@ -712,7 +776,7 @@ export function createMoneyTrackMcp(
     }, ctx, principal, bindingTickets, store),
   );
 
-  server.registerTool(
+  register(
     "list_books",
     {
       description: "查询当前钱迹账号的账本",
@@ -731,7 +795,7 @@ export function createMoneyTrackMcp(
       ctx, principal, bindingTickets, store),
   );
 
-  server.registerTool(
+  register(
     "list_book_members",
     {
       description: "查询指定账本的成员候选",
@@ -746,7 +810,7 @@ export function createMoneyTrackMcp(
     ctx, principal, bindingTickets, store),
   );
 
-  server.registerTool(
+  register(
     "list_assets",
     {
       description: "查询当前钱迹账号的资产，结果可能包含借入或借出记录对应的基础资产条目，借入或借出详情以 list_debt_accounts 为准",
@@ -767,7 +831,7 @@ export function createMoneyTrackMcp(
       ctx, principal, bindingTickets, store),
   );
 
-  server.registerTool(
+  register(
     "list_debt_accounts",
     {
       description: "独立查询当前钱迹账号的借入或借出详情",
@@ -783,7 +847,7 @@ export function createMoneyTrackMcp(
     ctx, principal, bindingTickets, store),
   );
 
-  server.registerTool(
+  register(
     "list_categories",
     {
       description: "列出指定账本的支出或收入分类",
@@ -805,7 +869,7 @@ export function createMoneyTrackMcp(
       ctx, principal, bindingTickets, store),
   );
 
-  server.registerTool(
+  register(
     "list_tags",
     {
       description: "列出当前钱迹账号的标签",
@@ -826,7 +890,7 @@ export function createMoneyTrackMcp(
       ctx, principal, bindingTickets, store),
   );
 
-  server.registerTool(
+  register(
     "get_user_info",
     {
       description: "返回当前钱迹用户、账户本位币和 VIP 状态信息",
@@ -839,7 +903,7 @@ export function createMoneyTrackMcp(
     ctx, principal, bindingTickets, store),
   );
 
-  server.registerTool(
+  register(
     "refresh_cache",
     {
       description: "立即刷新当前钱迹账号的用户、账单、账本、资产、分类、标签和币种目录缓存",
@@ -860,7 +924,7 @@ export function createMoneyTrackMcp(
       toolResult(async () => service.refreshCache(await userId(principal, store)), ctx, principal, bindingTickets, store),
   );
 
-  server.registerTool(
+  register(
     "list_bills",
     {
       description: "分页查询当前钱迹账号的账单摘要，筛选互斥：type 与 types、categoryId 与 categoryIds、tagId 与 tagIds、assetId 与 assetIds 每对不能同时传入，noAsset 不能与资产 ID 筛选同时使用，noTags 不能与标签 ID 筛选同时使用，使用 cursor 时不能传其他筛选或分页参数",
@@ -973,7 +1037,7 @@ export function createMoneyTrackMcp(
     }, ctx, principal, bindingTickets, store),
   );
 
-  server.registerTool(
+  register(
     "get_bills",
     {
       description: "按账单 ID 列表批量返回完整账单，只返回存在的账单，缺失的 ID 不会出现在结果中，调用方需自行比对请求与返回的 ID，重复 ID 去重",
@@ -989,7 +1053,7 @@ export function createMoneyTrackMcp(
       ctx, principal, bindingTickets, store),
   );
 
-  server.registerTool(
+  register(
     "get_bill_statistics",
     {
       description: "聚合本地账单并返回固定统计结果，金额统计采用钱迹主报表规则，日均分母只计已经完整结束的日历日",
@@ -1033,7 +1097,7 @@ export function createMoneyTrackMcp(
     }, ctx, principal, bindingTickets, store),
   );
 
-  server.registerTool(
+  register(
     "get_budget",
     {
       description: "查询账本指定月份或年份的预算使用情况",
@@ -1054,7 +1118,7 @@ export function createMoneyTrackMcp(
     ctx, principal, bindingTickets, store),
   );
 
-  server.registerTool(
+  register(
     "create_bills",
     {
       description: "批量创建普通支出、收入或待报销支出账单",
@@ -1070,7 +1134,7 @@ export function createMoneyTrackMcp(
       ))).bills, ctx, principal, bindingTickets, store),
   );
 
-  server.registerTool(
+  register(
     "update_bills",
     {
       description: "批量修改普通支出、收入或待报销支出账单，不支持收入与支出类型互改，需要变更类型时删除后重建",
@@ -1090,7 +1154,7 @@ export function createMoneyTrackMcp(
       }))).bills, ctx, principal, bindingTickets, store),
   );
 
-  server.registerTool(
+  register(
     "delete_bills",
     {
       description: "批量永久删除普通收支、待报销支出、转账或信用卡还款账单，并自动连带删除其退款和报销关联子账单",
@@ -1104,7 +1168,7 @@ export function createMoneyTrackMcp(
       toolResult(async () => service.deleteBills(await userId(principal, store), billIds), ctx, principal, bindingTickets, store),
   );
 
-  server.registerTool(
+  register(
     "create_transfer",
     {
       description: `创建同币种或跨币种的资产转账或信用卡还款账单，${transferEndpointDescription}`,
@@ -1118,7 +1182,7 @@ export function createMoneyTrackMcp(
     ctx, principal, bindingTickets, store),
   );
 
-  server.registerTool(
+  register(
     "update_transfer",
     {
       description: `修改资产转账或信用卡还款账单，${transferEndpointDescription}`,
@@ -1136,7 +1200,7 @@ export function createMoneyTrackMcp(
     }, ctx, principal, bindingTickets, store),
   );
 
-  server.registerTool(
+  register(
     "create_refund",
     {
       description: `为普通支出或待报销支出创建退款账单，同一源账单最多关联 ${MAX_REFUNDS_PER_SOURCE_BILL} 条退款`,
@@ -1153,7 +1217,7 @@ export function createMoneyTrackMcp(
     ctx, principal, bindingTickets, store),
   );
 
-  server.registerTool(
+  register(
     "update_refund",
     {
       description: "修改退款账单并保持原有源账单关系",
@@ -1171,7 +1235,7 @@ export function createMoneyTrackMcp(
     }, ctx, principal, bindingTickets, store),
   );
 
-  server.registerTool(
+  register(
     "delete_refund",
     {
       description: "永久删除退款账单并更新源账单关系",
@@ -1185,7 +1249,7 @@ export function createMoneyTrackMcp(
       toolResult(async () => service.deleteRefund(await userId(principal, store), refundBillId), ctx, principal, bindingTickets, store),
   );
 
-  server.registerTool(
+  register(
     "reimburse_bills",
     {
       description: "按总金额报销所选待报销支出并返回钱迹生成的关联账单",
@@ -1213,7 +1277,7 @@ export function createMoneyTrackMcp(
         time === undefined ? rest : { ...rest, time: parseIsoTime(time, "time") })).bills, ctx, principal, bindingTickets, store),
   );
 
-  server.registerTool(
+  register(
     "delete_reimbursement",
     {
       description: "永久删除单条报销入账账单并更新源账单关系",
@@ -1230,7 +1294,7 @@ export function createMoneyTrackMcp(
       ), ctx, principal, bindingTickets, store),
   );
 
-  server.registerTool(
+  register(
     "cancel_reimbursements",
     {
       description: "批量取消源账单的报销关系并删除关联账单",
@@ -1424,7 +1488,7 @@ async function toolResult<T extends object>(
     };
   } catch (error) {
     if (
-      ctx &&
+      ctx && !principal.external &&
       error instanceof AppError &&
       ["QIANJI_ACCOUNT_NOT_BOUND", "QIANJI_TOKEN_INVALID"].includes(error.code)
     ) {
